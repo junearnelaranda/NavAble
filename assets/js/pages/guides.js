@@ -158,6 +158,8 @@ document.addEventListener("DOMContentLoaded", () => {
     return start < 0 ? null : decodeURIComponent(url.slice(start + marker.length).split(/[?#]/)[0]);
   }
 
+  const alreadyUploaded = (error) => String(error?.statusCode) === "409" || error?.status === 409 || /already exists|duplicate/i.test(error?.message || "");
+
   // Copies a contributor's photo to the admin-only bucket; returns its new link.
   async function publishPhoto(guide, url, name) {
     if (bucketPath(url, PLACE_BUCKET)) return url;
@@ -168,8 +170,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const extension = PHOTO_TYPES[photo.type];
     if (!extension) throw new Error("A photo is not a JPG, PNG, or WebP image.");
     const path = `${guide.location_id}/guides/${guide.guide_id}/${name}.${extension}`;
-    const { error } = await db.storage.from(PLACE_BUCKET).upload(path, photo, { contentType: photo.type, upsert: true });
-    if (error) throw error;
+    // No upsert: it also needs a read rule on the bucket, which
+    // location-photos doesn't have, so it fails. A copy left by an earlier
+    // try is fine to reuse.
+    const { error } = await db.storage.from(PLACE_BUCKET).upload(path, photo, { contentType: photo.type, upsert: false });
+    if (error && !alreadyUploaded(error)) throw error;
     return db.storage.from(PLACE_BUCKET).getPublicUrl(path).data.publicUrl;
   }
 

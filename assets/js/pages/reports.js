@@ -345,6 +345,8 @@ document.addEventListener("DOMContentLoaded", () => {
     return start < 0 ? null : decodeURIComponent(url.slice(start + marker.length).split(/[?#]/)[0]);
   }
 
+  const alreadyUploaded = (error) => String(error?.statusCode) === "409" || error?.status === 409 || /already exists|duplicate/i.test(error?.message || "");
+
   // Verified and Resolved reports show their photos in the place's gallery in
   // the app; other statuses hide them again. Publishing copies each photo into
   // the admin-only location-photos bucket first, because the contributor's
@@ -378,8 +380,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const extension = PHOTO_TYPES[photo.type];
         if (!extension) throw new Error("A photo is not a JPG, PNG, or WebP image.");
         const path = `${report.location_id}/reports/${report.report_id}/${image.image_id}.${extension}`;
-        const { error: uploadError } = await db.storage.from(PLACE_BUCKET).upload(path, photo, { contentType: photo.type, upsert: true });
-        if (uploadError) throw uploadError;
+        // No upsert: it also needs a read rule on the bucket, which
+        // location-photos doesn't have, so it fails. A copy left by an earlier
+        // try is fine to reuse.
+        const { error: uploadError } = await db.storage.from(PLACE_BUCKET).upload(path, photo, { contentType: photo.type, upsert: false });
+        if (uploadError && !alreadyUploaded(uploadError)) throw uploadError;
         url = db.storage.from(PLACE_BUCKET).getPublicUrl(path).data.publicUrl;
         originals.push(original);
       }
