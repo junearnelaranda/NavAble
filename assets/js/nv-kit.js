@@ -130,6 +130,12 @@
       "Pending Review": ["warning", "rate_review", "Pending review"],
       Hidden: ["neutral", "visibility_off", "Hidden"]
     },
+    // Keys are ratingSourceText() values.
+    ratingSource: {
+      "Users' average": ["success", "groups", "Users' average"],
+      "Set by admin": ["info", "edit", "Set by admin"],
+      "Not rated yet": ["neutral", "remove", "Not rated yet"]
+    },
     accountStatus: {
       Active: ["success", "check_circle", "Active"],
       Inactive: ["neutral", "pause_circle", "Inactive"],
@@ -436,6 +442,66 @@
   function formText(form, name) {
     const value = form.elements[name]?.value?.trim();
     return value ? value : null;
+  }
+
+  // ---------- place ratings ----------
+  // A place's rating in the app (locations.accessibility_score) is worked
+  // out by the database: the admin's rating (score_override) when set,
+  // otherwise the mean of Published reviews (user_rating_avg), otherwise 0.
+  // These helpers need the columns from the location_rating_from_reviews
+  // migration; hasRatingSource says whether a row has them.
+
+  const hasRatingSource = (location) => Boolean(location) && "score_override" in location;
+  const isAdminRated = (location) => location?.score_override !== null && location?.score_override !== undefined;
+
+  // "4.3 from 12 reviews", or that there are none yet.
+  function usersAverageText(location) {
+    const count = Number(location?.user_rating_count) || 0;
+    return count
+      ? `${decimal.format(Number(location.user_rating_avg) || 0)} / 5 from ${plural(count, "published review")}`
+      : "No published reviews yet";
+  }
+
+  // Where the shown rating comes from, in a few words.
+  function ratingSourceText(location) {
+    if (isAdminRated(location)) return "Set by admin";
+    return Number(location?.user_rating_count) ? "Users' average" : "Not rated yet";
+  }
+
+  // The "Rating source" select and the admin's own rating, which is only
+  // used (and required) when the source is "Set by admin".
+  function ratingFields(location = {}) {
+    const manual = isAdminRated(location);
+    const average = location.user_rating_avg;
+    const source = field({
+      label: "Rating source", name: "rating_source", type: "select", value: manual ? "admin" : "users",
+      options: [["users", "Users' average (automatic)"], ["admin", "Set by admin"]],
+      hint: `${Number(location.user_rating_count) ? `Users' average: ${usersAverageText(location)}.` : "No published reviews yet."} It updates when reviews are published, hidden or deleted.`
+    });
+    const value = field({
+      label: "Admin rating (0-5)", name: "score_override", type: "number", min: 0, max: 5, step: "0.1", inputMode: "decimal",
+      value: manual ? location.score_override : (average === null || average === undefined ? "" : Number(average).toFixed(1)),
+      hint: "Shown in the app instead of the users' average. 0 means not rated."
+    });
+    const select = source.querySelector("select");
+    const input = value.querySelector("input");
+    const sync = () => {
+      input.disabled = select.value !== "admin";
+      input.required = !input.disabled;
+    };
+    select.addEventListener("change", () => {
+      sync();
+      if (!input.disabled) input.focus();
+    });
+    sync();
+    return [source, value];
+  }
+
+  // The score_override to save from ratingFields: null follows the users.
+  function readRatingOverride(form) {
+    if (form.elements.rating_source?.value !== "admin") return null;
+    const value = Number(form.elements.score_override.value);
+    return Math.round(Math.max(0, Math.min(5, Number.isFinite(value) ? value : 0)) * 100) / 100;
   }
 
   // Modal dialog built on <dialog>. onSubmit(form, { showError }) returns
@@ -754,6 +820,7 @@
     POINT_TIER_NAMES, LEVEL_NAMES, CUSTOM_POINTS, loadPointSettings, levelFor, levelBadge, pointsWithLevel, pointsControl,
     count, rows, allRows, pageOf, searchPattern, one, personName, friendlyError, ok, mutate,
     toast, nowIso, param, whenAdminReady, setStat, createPage, pager, field, formText, openDialog,
+    hasRatingSource, isAdminRated, usersAverageText, ratingSourceText, ratingFields, readRatingOverride,
     latestOnly, debounce, bindFilters, withBusy, settleFocus, downloadCsv, today, plural, percent,
     format: { number, decimal, shortDate, mediumDate, fullDate, clock, relativeTime }
   });

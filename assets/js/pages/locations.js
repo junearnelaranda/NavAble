@@ -17,6 +17,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const PAGE_SIZE = 20;
   const STATUSES = ["Pending", "Verified", "Rejected"];
   const LIST_COLUMNS = "location_id, location_name, category, address, accessibility_score, verification_status, created_at";
+  // Added by the location_rating_from_reviews migration: where the rating
+  // comes from. Before it runs, the page keeps the old typed-in rating.
+  const RATING_COLUMNS = "score_override, user_rating_avg, user_rating_count";
+  let ratingSource = false;
+  let ratingCheck = null;
+  const ratingSourceReady = () => (ratingCheck ||= db.from("locations").select(RATING_COLUMNS).limit(1)
+    .then(({ error }) => { ratingSource = !error; }, () => { ratingSource = false; }));
 
   let filters = {};
   let page = 0;
@@ -76,7 +83,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const current = isLatest();
     K.loadingPanel(listPanel);
     try {
-      const result = await K.pageOf(listQuery(LIST_COLUMNS, { count: "exact" }), page, PAGE_SIZE);
+      await ratingSourceReady();
+      const columns = ratingSource ? `${LIST_COLUMNS}, ${RATING_COLUMNS}` : LIST_COLUMNS;
+      const result = await K.pageOf(listQuery(columns, { count: "exact" }), page, PAGE_SIZE);
       if (!current()) return { status: "fulfilled" };
       if (result.outOfRange && page > 0) {
         page = 0;
@@ -115,7 +124,8 @@ document.addEventListener("DOMContentLoaded", () => {
         el("div", { className: "nv-cell-sub", text: location.address }),
         el("div", { className: "nv-cell-sub nv-show-sm", text: location.category })),
       el("td", { className: "nv-hide-sm", text: location.category }),
-      el("td", { className: "nv-hide-sm" }, scoreText(location.accessibility_score)),
+      el("td", { className: "nv-hide-sm" }, scoreText(location.accessibility_score),
+        K.hasRatingSource(location) ? el("div", { className: "nv-cell-sub", text: K.ratingSourceText(location) }) : null),
       el("td", {}, badge("locationStatus", location.verification_status)),
       el("td", { className: "nv-hide-sm nv-cell-sub" }, K.timeEl(location.created_at)),
       el("td", { className: "is-actions" },
@@ -212,7 +222,10 @@ document.addEventListener("DOMContentLoaded", () => {
       el("div", { className: "is-full" }, K.field({ label: "Address", name: "address", required: true, maxLength: 255, value: location.address })),
       K.field({ label: "Latitude", name: "latitude", type: "number", required: true, min: -90, max: 90, step: "any", value: location.latitude, inputMode: "decimal" }),
       K.field({ label: "Longitude", name: "longitude", type: "number", required: true, min: -180, max: 180, step: "any", value: location.longitude, inputMode: "decimal" }),
-      K.field({ label: "Accessibility rating (0-5)", name: "accessibility_score", type: "number", min: 0, max: 5, step: "0.1", value: location.accessibility_score ?? 0, inputMode: "decimal", hint: "The green rating in the app. 0 means not rated yet." }),
+      // The green rating in the app: the users' average unless an admin sets it.
+      ...(ratingSource || K.hasRatingSource(location)
+        ? K.ratingFields(location)
+        : [K.field({ label: "Accessibility rating (0-5)", name: "accessibility_score", type: "number", min: 0, max: 5, step: "0.1", value: location.accessibility_score ?? 0, inputMode: "decimal", hint: "The green rating in the app. 0 means not rated yet." })]),
       el("div", { className: "is-full" }, K.field({ label: "Description", name: "description", type: "textarea", rows: 3, maxLength: 500, value: location.description })));
     const categoryInput = fields.querySelector('[name="category"]');
     categoryInput.setAttribute("list", listId);
@@ -231,7 +244,10 @@ document.addEventListener("DOMContentLoaded", () => {
       longitude: Number(dialogForm.elements.longitude.value),
       description: K.formText(dialogForm, "description"),
       verification_status: dialogForm.elements.verification_status.value,
-      accessibility_score: Number(dialogForm.elements.accessibility_score.value) || 0,
+      // After the rating migration the database works out accessibility_score.
+      ...(dialogForm.elements.rating_source
+        ? { score_override: K.readRatingOverride(dialogForm) }
+        : { accessibility_score: Number(dialogForm.elements.accessibility_score.value) || 0 }),
       // Sent when linked, or when the row has the column (so Unlink saves).
       // Before the google_place_id migration, unlinked saves still work.
       ...(googlePlaceId || "google_place_id" in location ? { google_place_id: googlePlaceId } : {})
@@ -306,8 +322,10 @@ document.addEventListener("DOMContentLoaded", () => {
       content: [
         K.details([
           ["Status", badge("locationStatus", location.verification_status)],
-          ["Accessibility score", el("span", {}, scoreText(location.accessibility_score), el("span", { className: "nv-cell-sub", text: " (stored on the location record)" }))],
-          ["Average rating", ratingText],
+          ["Rating in the app", el("span", {}, scoreText(location.accessibility_score), el("span", { className: "nv-cell-sub", text: K.hasRatingSource(location)
+            ? ` (${K.ratingSourceText(location).toLowerCase()})`
+            : " (stored on the location record)" }))],
+          ["Users' average", ratingText],
           ["Reports", reportsText],
           ["Map", el("a", { className: "nv-link", href: mapUrl, target: "_blank", rel: "noopener noreferrer" }, "Open in OpenStreetMap", K.icon("open_in_new"))],
           ["Last updated", K.format.fullDate.format(new Date(location.updated_at))]
@@ -348,10 +366,15 @@ document.addEventListener("DOMContentLoaded", () => {
   async function download() {
     downloadButton.disabled = true;
     try {
-      const data = await K.allRows(() => listQuery("location_id, location_name, category, address, latitude, longitude, accessibility_score, verification_status, description, created_at, updated_at"));
+      await ratingSourceReady();
+      const columns = "location_id, location_name, category, address, latitude, longitude, accessibility_score, verification_status, description, created_at, updated_at";
+      const data = await K.allRows(() => listQuery(ratingSource ? `${columns}, ${RATING_COLUMNS}` : columns));
+      const ratingHeaders = ratingSource ? ["Rating source", "Admin rating", "Users' average", "Published reviews"] : [];
       K.downloadCsv(`navable-locations-${K.today()}.csv`, [
-        ["Location ID", "Name", "Category", "Address", "Latitude", "Longitude", "Accessibility score", "Status", "Description", "Added", "Last updated"],
-        ...data.map((l) => [l.location_id, l.location_name, l.category, l.address, l.latitude, l.longitude, l.accessibility_score, l.verification_status, l.description, l.created_at, l.updated_at])
+        ["Location ID", "Name", "Category", "Address", "Latitude", "Longitude", "Accessibility score", ...ratingHeaders, "Status", "Description", "Added", "Last updated"],
+        ...data.map((l) => [l.location_id, l.location_name, l.category, l.address, l.latitude, l.longitude, l.accessibility_score,
+          ...(ratingSource ? [K.ratingSourceText(l), l.score_override, l.user_rating_avg, l.user_rating_count] : []),
+          l.verification_status, l.description, l.created_at, l.updated_at])
       ]);
     } catch (error) {
       K.toast(`The CSV could not be created. ${K.friendlyError(error)}`, { assertive: true });

@@ -102,6 +102,36 @@
 </div>
 </section>
 
+<section class="nv-section" aria-labelledby="placesTitle">
+<div class="nv-card">
+<div class="nv-card-head">
+<div>
+<h2 id="placesTitle">Place ratings</h2>
+<p id="placesSummary" aria-live="polite">The rating each place shows in the app. It follows the users' published reviews unless an admin sets it.</p>
+</div>
+</div>
+<form class="nv-filters" id="placeFilters" role="search" aria-label="Filter place ratings">
+<div class="nv-field is-grow">
+<label for="placeSearch">Place name</label>
+<input class="nv-input" id="placeSearch" name="search" type="search" placeholder="Search places" autocomplete="off">
+</div>
+<div class="nv-field">
+<label for="placeSource">Rating source</label>
+<select class="nv-select" id="placeSource" name="source">
+<option value="">Rated places</option>
+<option value="users">Users' average</option>
+<option value="admin">Set by admin</option>
+<option value="all">All places</option>
+</select>
+</div>
+<button class="nv-btn" type="reset"><span class="material-symbols-outlined" aria-hidden="true">filter_alt_off</span><span>Reset filters</span></button>
+</form>
+<div data-panel="places">
+<span class="nv-skeleton is-line"></span><span class="nv-skeleton is-line"></span><span class="nv-skeleton is-line"></span><span class="nv-skeleton is-line is-short"></span>
+</div>
+</div>
+</section>
+
 <section class="nv-section" aria-labelledby="listTitle">
 <div class="nv-grid-split">
 <div class="nv-card">

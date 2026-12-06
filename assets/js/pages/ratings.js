@@ -1,5 +1,7 @@
 // Ratings & Reviews: user reviews of locations (table `reviews`). Admins
 // moderate them by setting review_status to Published, Pending Review, or Hidden.
+// Place ratings: each place's rating in the app follows its Published
+// reviews (worked out by the database) unless an admin sets their own.
 document.addEventListener("DOMContentLoaded", () => {
   "use strict";
 
@@ -12,6 +14,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const summary = document.getElementById("listSummary");
   const downloadButton = document.getElementById("reviewsDownload");
   const form = document.getElementById("reviewFilters");
+  const placesPanel = main.querySelector('[data-panel="places"]');
+  const placesSummary = document.getElementById("placesSummary");
+  const placeForm = document.getElementById("placeFilters");
 
   const PAGE_SIZE = 15;
   const PERSON = "email, user_profiles(first_name, last_name)";
@@ -25,9 +30,15 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   const DONE = { Published: "published", "Pending Review": "held for review", Hidden: "hidden" };
 
+  const PLACES_PAGE_SIZE = 10;
+  const PLACE_COLUMNS = "location_id, location_name, address, accessibility_score, score_override, user_rating_avg, user_rating_count";
+
   let filters = {};
   let page = 0;
   const isLatest = K.latestOnly();
+  let placeFilters = {};
+  let placesPage = 0;
+  const isLatestPlaces = K.latestOnly();
 
   // ---------- queries ----------
 
@@ -98,6 +109,112 @@ document.addEventListener("DOMContentLoaded", () => {
         el("span", { className: "nv-bar-track", role: "img", "aria-label": `${stars} stars: ${K.plural(total, "review")}, ${share}% of published reviews` },
           el("span", { className: "nv-bar-fill", style: `width:${share}%` })));
     })));
+  }
+
+  // ---------- place ratings ----------
+
+  function placesQuery(options) {
+    let query = db.from("locations").select(PLACE_COLUMNS, options);
+    if (placeFilters.source === "users") query = query.is("score_override", null).gt("user_rating_count", 0);
+    else if (placeFilters.source === "admin") query = query.not("score_override", "is", null);
+    else if (placeFilters.source !== "all") query = query.or("user_rating_count.gt.0,score_override.not.is.null");
+    const pattern = K.searchPattern(placeFilters.search);
+    if (pattern) query = query.ilike("location_name", pattern);
+    return query
+      .order("user_rating_count", { ascending: false })
+      .order("location_name")
+      .order("location_id");
+  }
+
+  // Postgres "undefined column": the rating migration hasn't been run yet.
+  const missingRatingColumns = (error) => error?.code === "42703" || /score_override|user_rating/.test(error?.message || "");
+
+  async function loadPlaces() {
+    const current = isLatestPlaces();
+    K.loadingPanel(placesPanel, 4);
+    try {
+      const result = await K.pageOf(placesQuery({ count: "exact" }), placesPage, PLACES_PAGE_SIZE);
+      if (!current()) return { status: "fulfilled" };
+      if (result.outOfRange && placesPage > 0) {
+        placesPage = 0;
+        return loadPlaces();
+      }
+      renderPlaces(result);
+      return { status: "fulfilled", value: result };
+    } catch (error) {
+      if (!current()) return { status: "fulfilled" };
+      if (missingRatingColumns(error)) {
+        placesSummary.textContent = "Not available yet.";
+        placesPanel.replaceChildren(K.stateBox("empty", "Place ratings need a database update",
+          "Run the location_rating_from_reviews migration in Supabase, then refresh. Until then each place keeps the rating typed in on the Locations page."));
+        return { status: "fulfilled" };
+      }
+      placesSummary.textContent = "Not loaded.";
+      placesPanel.replaceChildren(K.errorBox("Place ratings could not load", error, () => loadPlaces()));
+      return { status: "rejected", reason: error };
+    }
+  }
+
+  function renderPlaces({ rows, total }) {
+    const placeFiltersActive = Boolean(placeFilters.search || placeFilters.source);
+    placesSummary.textContent = total
+      ? `${K.plural(total, "place")}${placeFiltersActive ? " match these filters" : " with a rating"}. Most reviewed first.`
+      : "No matching places.";
+    if (!total) {
+      placesPanel.replaceChildren(placeFiltersActive
+        ? K.stateBox("empty", "No places match these filters", "Try a different source or place name.")
+        : K.stateBox("empty", "No rated places yet", "Places appear here once a review is published or an admin sets a rating. Choose All places to set one now."));
+      return;
+    }
+    const body = rows.map((location) => el("tr", {},
+      el("td", {},
+        el("div", { className: "nv-cell-main", text: location.location_name }),
+        el("div", { className: "nv-cell-sub", text: location.address })),
+      el("td", {},
+        el("div", { className: "nv-item-meta" },
+          K.stars(location.accessibility_score),
+          el("strong", { text: `${K.format.decimal.format(Number(location.accessibility_score) || 0)} / 5` }))),
+      el("td", { className: "nv-hide-sm nv-cell-sub", text: K.usersAverageText(location) }),
+      el("td", {}, badge("ratingSource", K.ratingSourceText(location))),
+      el("td", { className: "is-actions" },
+        K.button("Edit", {
+          iconName: "edit", small: true, ariaLabel: `Edit the rating of ${location.location_name}`,
+          onClick: (event) => editPlaceRating(location, event.currentTarget)
+        }))));
+    placesPanel.replaceChildren(
+      K.tableEl("Place ratings", [["Place"], ["Rating in the app"], ["Users' average", "nv-hide-sm"], ["Source"], ["Actions", "is-actions"]], body),
+      K.pager({ page: placesPage, size: PLACES_PAGE_SIZE, total, noun: "places", onChange: (next) => { placesPage = next; loadPlaces(); placesPanel.closest(".nv-card").scrollIntoView({ block: "start" }); } }));
+  }
+
+  function editPlaceRating(location, trigger) {
+    const name = location.location_name;
+    K.openDialog({
+      title: `Rating for ${name}`,
+      description: "Show the users' average, or set the rating yourself. Your rating is kept until you switch back.",
+      returnFocus: trigger,
+      submitLabel: "Save rating",
+      content: el("div", { className: "nv-form-grid" }, K.ratingFields(location)),
+      onSubmit: async (dialogForm, { showError }) => {
+        const override = K.readRatingOverride(dialogForm);
+        if (String(override ?? "") === String(location.score_override ?? "")) {
+          K.toast("The rating didn't change.");
+          return true;
+        }
+        const saved = await K.mutate(() => db.from("locations")
+          .update({ score_override: override, updated_at: K.nowIso() })
+          .eq("location_id", location.location_id)
+          .select("location_id"), {
+          success: override === null
+            ? `${name} now shows the users' average.`
+            : `${name} now shows ${K.format.decimal.format(override)} / 5, set by admin.`,
+          failure: "The rating was not saved.",
+          onError: showError
+        });
+        if (!saved) return false;
+        loadPlaces();
+        return true;
+      }
+    });
   }
 
   // ---------- list ----------
@@ -224,11 +341,20 @@ document.addEventListener("DOMContentLoaded", () => {
   }).values();
   downloadButton.addEventListener("click", download);
 
+  placeFilters = K.bindFilters(placeForm, {
+    initial: { source: K.param("source") },
+    onChange: (values) => {
+      placeFilters = values;
+      placesPage = 0;
+      loadPlaces();
+    }
+  }).values();
+
   const view = K.createPage({
     name: "Reviews",
     run: async () => {
-      const [stats, list] = await Promise.all([loadStats(), loadList()]);
-      return [...stats, list];
+      const [stats, list, places] = await Promise.all([loadStats(), loadList(), loadPlaces()]);
+      return [...stats, list, places];
     }
   });
 });
