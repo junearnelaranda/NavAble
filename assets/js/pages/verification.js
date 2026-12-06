@@ -5,6 +5,11 @@
 //
 // "Waiting for review" matches the dashboard: detection_status is
 // Needs Verification and verified is false.
+//
+// Confirming a detection adds its feature to the photo's place
+// (location_features), which the app shows once the place is Verified.
+// The database does this (ai_confirmed_features_go_public migration), using
+// accessibility_features.ai_label to match the AI's label to a feature.
 document.addEventListener("DOMContentLoaded", () => {
   "use strict";
 
@@ -19,11 +24,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const PAGE_SIZE = 12;
   const PERSON = "email, user_profiles(first_name, last_name)";
-  const LIST_COLUMNS = `result_id, detected_feature, confidence_score, detection_status, ai_model, analyzed_at, verified, images(image_url, image_name, upload_date, locations(location_name, address), users(${PERSON}))`;
+  const LIST_COLUMNS = `result_id, detected_feature, confidence_score, detection_status, ai_model, analyzed_at, verified, images(image_url, image_name, upload_date, locations(location_name, address, verification_status), users(${PERSON}))`;
+  // Below this the AI is unsure; the photo needs a careful look.
+  const LOW_CONFIDENCE = 50;
 
   let filters = {};
   let page = 0;
   const isLatest = K.latestOnly();
+  // AI label (lower case) -> feature name; null before the migration runs.
+  let featureByLabel = null;
 
   // ---------- queries ----------
 
@@ -86,7 +95,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const current = isLatest();
     K.loadingPanel(listPanel);
     try {
-      const result = await K.pageOf(listQuery(LIST_COLUMNS, { count: "exact" }), page, PAGE_SIZE);
+      const [result] = await Promise.all([K.pageOf(listQuery(LIST_COLUMNS, { count: "exact" }), page, PAGE_SIZE), loadFeatureLabels()]);
       if (!current()) return { status: "fulfilled" };
       if (result.outOfRange && page > 0) {
         page = 0;
@@ -105,6 +114,41 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       return { status: "rejected", reason: error };
     }
+  }
+
+  // The catalog's AI labels. "*" so this still works before ai_label exists.
+  async function loadFeatureLabels() {
+    try {
+      const features = await K.rows(db.from("accessibility_features").select("*"));
+      featureByLabel = features.some((f) => "ai_label" in f) ? new Map() : null;
+      if (featureByLabel) {
+        features.forEach((f) => { if (f.ai_label) featureByLabel.set(f.ai_label.trim().toLowerCase(), f.feature_name); });
+        // Same fallback as the database: a feature named like the label.
+        features.forEach((f) => {
+          const key = f.feature_name.trim().toLowerCase().replace(/ /g, "_");
+          if (!featureByLabel.has(key)) featureByLabel.set(key, f.feature_name);
+        });
+      }
+    } catch (error) {
+      featureByLabel = null; // Hints are extra; the list still works.
+    }
+  }
+
+  const featureFor = (label) => featureByLabel?.get(String(label || "").trim().toLowerCase()) || null;
+
+  // What confirming does (or did) to the place, in one line.
+  function placeEffect(result, location) {
+    if (!featureByLabel) return null;
+    const feature = featureFor(result.detected_feature);
+    const place = location?.location_name || "the place";
+    if (!feature) {
+      return el("p", { className: "nv-cell-sub", text: `No accessibility feature matches "${result.detected_feature}", so confirming won't change ${place}.` });
+    }
+    const confirmed = result.detection_status === "Detected";
+    if (result.verified && !confirmed) return null; // Rejected: nothing was added.
+    const later = location?.verification_status === "Verified" ? "" : ` It shows in the app once ${place} is Verified.`;
+    return el("p", { className: "nv-cell-sub" }, icon(confirmed ? "check_circle" : "add_circle"),
+      confirmed ? ` "${feature}" is listed at ${place}.${later}` : ` Confirming adds "${feature}" to ${place}.${later}`);
   }
 
   const photoUrl = (image) => (/^https?:\/\//i.test(image?.image_url || "") ? image.image_url : null);
@@ -137,10 +181,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const location = K.one(image?.locations);
       const uploader = K.one(image?.users);
       const feature = result.detected_feature;
+      const place = location?.location_name || "the place";
+      const featureName = featureFor(feature);
+      const wasConfirmed = result.verified && result.detection_status === "Detected";
+      const reopened = `${feature} result reopened for review.${featureByLabel && featureName && wasConfirmed ? ` If this confirmation added "${featureName}" to ${place}, it was taken off.` : ""}`;
+      const confirmed = !featureByLabel
+        ? `${feature} confirmed as present.`
+        : featureName
+          ? `"${featureName}" confirmed at ${place}. ${location?.verification_status === "Verified" ? "It now shows in the app." : `It shows in the app once ${place} is Verified.`}`
+          : `${feature} confirmed. No accessibility feature matches this AI label, so ${place} was not changed.`;
+      const confidence = Number(result.confidence_score);
       const actions = result.verified
-        ? [K.button("Reopen for review", { iconName: "undo", small: true, ariaLabel: `Reopen ${feature} result for review`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Needs Verification", verified: false }, `${feature} result reopened for review.`)) })]
+        ? [K.button("Reopen for review", { iconName: "undo", small: true, ariaLabel: `Reopen ${feature} result for review`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Needs Verification", verified: false }, reopened)) })]
         : [
-          K.button("Feature is present", { iconName: "check", tone: "primary", small: true, ariaLabel: `Confirm ${feature} is present`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Detected", verified: true }, `${feature} confirmed as present.`)) }),
+          K.button("Feature is present", { iconName: "check", tone: "primary", small: true, ariaLabel: `Confirm ${feature} is present`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Detected", verified: true }, confirmed)) }),
           K.button("Not present", { iconName: "close", small: true, ariaLabel: `Mark ${feature} as not present`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Not Detected", verified: true }, `${feature} marked as not present.`)) })
         ];
       return el("li", { className: "nv-item" },
@@ -150,8 +204,9 @@ document.addEventListener("DOMContentLoaded", () => {
             el("div", { className: "nv-item-head" },
               el("div", { className: "nv-item-meta" },
                 el("strong", { style: "color:var(--admin-text);font-size:0.95rem", text: feature }),
-                el("span", { text: `${K.format.decimal.format(Number(result.confidence_score))}% confidence` })),
+                el("span", { text: `${K.format.decimal.format(confidence)}% confidence` })),
               el("div", { className: "nv-item-meta" },
+                !result.verified && confidence < LOW_CONFIDENCE ? badge({ low: ["warning", "help", "Low confidence: check the photo"] }, "low") : null,
                 badge("aiStatus", result.detection_status),
                 result.verified ? badge({ yes: ["success", "verified_user", "Reviewed"] }, "yes") : null)),
             el("div", { className: "nv-item-meta" },
@@ -159,6 +214,7 @@ document.addEventListener("DOMContentLoaded", () => {
               el("span", { text: `Uploaded by ${K.personName(uploader)}` }),
               el("span", {}, "Analyzed ", K.timeEl(result.analyzed_at)),
               el("span", { text: `Model ${result.ai_model}` })),
+            placeEffect(result, location),
             el("div", { className: "nv-row-actions", style: "justify-content:flex-start" }, actions))));
     });
 
