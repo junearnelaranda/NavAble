@@ -1001,7 +1001,7 @@
 
     .team-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 22px;
     }
 
@@ -1038,8 +1038,9 @@
     }
 
     .team-avatar {
-      width: 68px;
-      height: 68px;
+      width: 96px;
+      height: 96px;
+      overflow: hidden;
       display: grid;
       place-items: center;
       margin-bottom: 24px;
@@ -1050,6 +1051,13 @@
       font-size: 1rem;
       font-weight: 800;
       letter-spacing: -0.02em;
+    }
+
+    .team-avatar img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
     }
 
     .team-card h4 {
@@ -1754,7 +1762,7 @@
       }
 
       .team-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
       }
 
       .feature-card:last-child {
@@ -2137,36 +2145,29 @@
         <div class="team-heading reveal">
           <span class="kicker">The people behind NavAble</span>
           <h3>Meet our project team.</h3>
-          <p>A focused group combining product direction, interface design, software development, quality assurance, and data architecture.</p>
+          <p>A focused group combining software development, AI, quality assurance, and backend development.</p>
         </div>
 
         <div class="team-grid" aria-label="NavAble project team">
           <article class="team-card reveal">
             <span class="team-number" aria-hidden="true">01</span>
-            <div class="team-avatar" aria-hidden="true">JA</div>
+            <div class="team-avatar"><img src="imgs&amp;vids/team-aranda.webp" alt="" width="96" height="96" loading="lazy" decoding="async"></div>
             <h4>Aranda, June Arnel</h4>
-            <p class="team-role">Project Manager / UI UX</p>
+            <p class="team-role">Programmer</p>
           </article>
 
           <article class="team-card reveal">
             <span class="team-number" aria-hidden="true">02</span>
-            <div class="team-avatar" aria-hidden="true">MV</div>
-            <h4>Villarin, Mark Virgil</h4>
-            <p class="team-role">Lead Programmer</p>
+            <div class="team-avatar"><img src="imgs&amp;vids/team-yordan.webp" alt="" width="96" height="96" loading="lazy" decoding="async"></div>
+            <h4>Yordan, Emil Bryan</h4>
+            <p class="team-role">AI Developer / QA Tester</p>
           </article>
 
           <article class="team-card reveal">
             <span class="team-number" aria-hidden="true">03</span>
-            <div class="team-avatar" aria-hidden="true">EY</div>
-            <h4>Yordan, Emil Bryan</h4>
-            <p class="team-role">Programmer / QA Tester</p>
-          </article>
-
-          <article class="team-card reveal">
-            <span class="team-number" aria-hidden="true">04</span>
-            <div class="team-avatar" aria-hidden="true">LF</div>
+            <div class="team-avatar"><img src="imgs&amp;vids/team-fernandez.webp" alt="" width="96" height="96" loading="lazy" decoding="async"></div>
             <h4>Fernandez, Larry</h4>
-            <p class="team-role">Database Designer</p>
+            <p class="team-role">Backend Developer</p>
           </article>
         </div>
       </div>
