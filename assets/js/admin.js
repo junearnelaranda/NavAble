@@ -25,7 +25,7 @@
 
   const ADMIN_PAGES = new Set([
     "dashboard.html", "user.html", "location.html", "accss-data.html",
-    "verification.html", "guides.html", "reports.html", "ratings.html", "points.html", "bugs.html", "notifications.html",
+    "verification.html", "guides.html", "reports.html", "criteria.html", "ratings.html", "points.html", "bugs.html", "notifications.html",
     "analytics.html", "settings.html"
   ]);
 
@@ -37,6 +37,7 @@
     "verification.html": "verified",
     "guides.html": "signpost",
     "reports.html": "description",
+    "criteria.html": "fact_check",
     "ratings.html": "reviews",
     "points.html": "military_tech",
     "bugs.html": "bug_report",
@@ -53,6 +54,7 @@
     "verification.html": "AI Verification",
     "guides.html": "Route Guides",
     "reports.html": "Reports",
+    "criteria.html": "Review Criteria",
     "ratings.html": "Ratings & Reviews",
     "points.html": "Points & Levels",
     "bugs.html": "Bug Reports",

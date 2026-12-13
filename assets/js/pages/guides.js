@@ -10,6 +10,7 @@ document.addEventListener("DOMContentLoaded", () => {
   "use strict";
 
   const K = window.NavAbleKit;
+  const C = window.NavAbleCriteria;
   const { el, icon, badge } = K;
   const db = K.db();
   const main = document.getElementById("main-content");
@@ -113,7 +114,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const placeName = place?.location_name || "Unknown location";
       const actions = guide.status === "Pending"
         ? [
-          K.button("Approve", { iconName: "check", tone: "primary", small: true, ariaLabel: `Approve the ${feature} guide for ${placeName}`, onClick: (event) => K.withBusy(event.currentTarget, () => approve(guide, feature)) }),
+          K.button("Approve", { iconName: "check", tone: "primary", small: true, ariaLabel: `Approve the ${feature} guide for ${placeName}`, onClick: (event) => confirmApprove(guide, feature, placeName, event.currentTarget) }),
           K.button("Reject", { iconName: "close", small: true, ariaLabel: `Reject the ${feature} guide for ${placeName}`, onClick: (event) => reject(guide, feature, placeName, event.currentTarget) })
         ]
         : [];
@@ -136,7 +137,7 @@ document.addEventListener("DOMContentLoaded", () => {
             el("div", { className: "nv-item-meta" },
               el("span", { text: `Submitted by ${K.personName(K.one(guide.contributor))}` }),
               el("span", {}, "Sent ", K.timeEl(guide.created_at))),
-            guide.review_note ? el("p", { className: "nv-hint", style: "margin:0", text: `Reason: ${guide.review_note}` }) : null,
+            guide.review_note ? el("p", { className: "nv-hint", style: "margin:0", text: `${guide.status === "Rejected" ? "Reason" : "Review"}: ${guide.review_note}` }) : null,
             actions.length ? el("div", { className: "nv-row-actions", style: "justify-content:flex-start" }, actions) : null)));
     });
 
@@ -189,7 +190,21 @@ document.addEventListener("DOMContentLoaded", () => {
     if (error) console.warn("NavAble: contributor photos were not removed.", error);
   }
 
-  async function approve(guide, feature) {
+  // Approving needs every review criterion ticked; the note records that.
+  function confirmApprove(guide, feature, placeName, trigger) {
+    C.approveDialog({
+      title: `Approve the ${feature} guide`,
+      description: placeName,
+      featureName: feature,
+      guide: true,
+      trigger,
+      submitLabel: "Approve guide",
+      onApprove: (note) => approve(guide, feature, note)
+    });
+  }
+
+  // Returns false when nothing was approved.
+  async function approve(guide, feature, note) {
     let photos;
     try {
       photos = {
@@ -199,46 +214,35 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (error) {
       console.error("NavAble: guide photos were not copied.", error);
       K.toast(`The guide was not approved. ${K.friendlyError(error)}`, { assertive: true, duration: 6000 });
-      return;
+      return false;
     }
     const moved = await K.mutate(() => db.from("feature_guides")
       .update(photos)
       .eq("guide_id", guide.guide_id)
       .eq("status", "Pending")
       .select("guide_id"), { failure: "The guide was not approved." });
-    if (!moved) return;
-    const saved = await decide(guide, "Approved", null, {
+    if (!moved) return false;
+    const saved = await decide(guide, "Approved", note, {
       success: `${feature} guide approved. The contributor was notified.`,
       failure: "The guide was not approved."
     });
-    if (!saved) return;
+    if (!saved) return false;
     await removeContributorPhotos(guide);
     await view.load();
+    return true;
   }
 
   function reject(guide, feature, placeName, trigger) {
-    K.openDialog({
+    C.rejectDialog({
       title: `Reject the ${feature} guide`,
       description: placeName,
-      returnFocus: trigger,
+      kind: "guide",
+      featureName: feature,
+      trigger,
       submitLabel: "Reject guide",
-      submitIcon: "close",
-      danger: true,
-      content: K.field({
-        label: "Reason",
-        name: "reason",
-        type: "textarea",
-        required: true,
-        maxLength: 300,
-        rows: 3,
-        hint: "The contributor sees this in their notification."
-      }),
-      onSubmit: async (dialogForm, { showError }) => {
-        const note = K.formText(dialogForm, "reason");
-        if (!note) {
-          showError("Add a reason so the contributor knows what to fix.");
-          return false;
-        }
+      noteHint: "The contributor sees the reason and this note in their notification.",
+      maxTotal: 300,
+      onReject: async (note, { showError }) => {
         const saved = await decide(guide, "Rejected", note, {
           success: `${feature} guide rejected. The contributor was notified.`,
           failure: "The guide was not rejected.",

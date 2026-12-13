@@ -10,10 +10,16 @@
 // (location_features), which the app shows once the place is Verified.
 // The database does this (ai_confirmed_features_go_public migration), using
 // accessibility_features.ai_label to match the AI's label to a feature.
+//
+// Both decisions follow the review criteria (review-criteria.js): confirming
+// needs every check ticked, and "Not present" needs a standard reason. The
+// note is saved in ai_results.review_note once that column exists
+// (ai_results_review_note migration); until then the decision still saves.
 document.addEventListener("DOMContentLoaded", () => {
   "use strict";
 
   const K = window.NavAbleKit;
+  const C = window.NavAbleCriteria;
   const { el, icon, badge } = K;
   const db = K.db();
   const main = document.getElementById("main-content");
@@ -24,7 +30,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const PAGE_SIZE = 12;
   const PERSON = "email, user_profiles(first_name, last_name)";
-  const LIST_COLUMNS = `result_id, detected_feature, confidence_score, detection_status, ai_model, analyzed_at, verified, images(image_url, image_name, upload_date, locations(location_name, address, verification_status), users(${PERSON}))`;
+  // "*" picks up review_note once the column exists.
+  const LIST_COLUMNS = `*, images(image_url, image_name, upload_date, locations(location_name, address, verification_status), users(${PERSON}))`;
   // Below this the AI is unsure; the photo needs a careful look.
   const LOW_CONFIDENCE = 50;
 
@@ -191,11 +198,28 @@ document.addEventListener("DOMContentLoaded", () => {
           ? `"${featureName}" confirmed at ${place}. ${location?.verification_status === "Verified" ? "It now shows in the app." : `It shows in the app once ${place} is Verified.`}`
           : `${feature} confirmed. No accessibility feature matches this AI label, so ${place} was not changed.`;
       const confidence = Number(result.confidence_score);
+      const shownName = featureName || feature;
       const actions = result.verified
-        ? [K.button("Reopen for review", { iconName: "undo", small: true, ariaLabel: `Reopen ${feature} result for review`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Needs Verification", verified: false }, reopened)) })]
+        ? [K.button("Reopen for review", { iconName: "undo", small: true, ariaLabel: `Reopen ${feature} result for review`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Needs Verification", verified: false }, reopened, null)) })]
         : [
-          K.button("Feature is present", { iconName: "check", tone: "primary", small: true, ariaLabel: `Confirm ${feature} is present`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Detected", verified: true }, confirmed)) }),
-          K.button("Not present", { iconName: "close", small: true, ariaLabel: `Mark ${feature} as not present`, onClick: (event) => K.withBusy(event.currentTarget, () => review(result, { detection_status: "Not Detected", verified: true }, `${feature} marked as not present.`)) })
+          K.button("Feature is present", { iconName: "check", tone: "primary", small: true, ariaLabel: `Confirm ${feature} is present`, onClick: (event) => C.approveDialog({
+            title: `Confirm: ${shownName}`,
+            description: `${place} · ${K.format.decimal.format(confidence)}% AI confidence`,
+            featureName: shownName,
+            trigger: event.currentTarget,
+            submitLabel: "Feature is present",
+            onApprove: (note) => review(result, { detection_status: "Detected", verified: true }, confirmed, note)
+          }) }),
+          K.button("Not present", { iconName: "close", small: true, ariaLabel: `Mark ${feature} as not present`, onClick: (event) => C.rejectDialog({
+            title: `Not present: ${shownName}`,
+            description: place,
+            featureName: shownName,
+            trigger: event.currentTarget,
+            submitLabel: "Mark not present",
+            noteHint: "Optional, unless the reason is Other. Only admins see this.",
+            maxTotal: 300,
+            onReject: (note) => review(result, { detection_status: "Not Detected", verified: true }, `${feature} marked as not present.`, note)
+          }) })
         ];
       return el("li", { className: "nv-item" },
         el("div", { className: "nv-item-media" },
@@ -215,6 +239,7 @@ document.addEventListener("DOMContentLoaded", () => {
               el("span", {}, "Analyzed ", K.timeEl(result.analyzed_at)),
               el("span", { text: `Model ${result.ai_model}` })),
             placeEffect(result, location),
+            result.verified && result.review_note ? el("p", { className: "nv-hint", style: "margin:0", text: `Review: ${result.review_note}` }) : null,
             el("div", { className: "nv-row-actions", style: "justify-content:flex-start" }, actions))));
     });
 
@@ -223,12 +248,16 @@ document.addEventListener("DOMContentLoaded", () => {
       K.pager({ page, size: PAGE_SIZE, total, noun: "results", onChange: (next) => { page = next; loadList(); listPanel.closest(".nv-card").scrollIntoView({ block: "start" }); } }));
   }
 
-  async function review(result, values, success) {
+  // note: the review criteria result, saved when ai_results has review_note.
+  // Returns false when nothing was saved.
+  async function review(result, values, success, note) {
+    const update = "review_note" in result ? { ...values, review_note: note } : values;
     const saved = await K.mutate(() => db.from("ai_results")
-      .update(values)
+      .update(update)
       .eq("result_id", result.result_id)
       .select("result_id"), { success, failure: "The AI result was not updated." });
     if (saved) await view.load();
+    return Boolean(saved);
   }
 
   // ---------- CSV ----------
@@ -238,10 +267,10 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const data = await K.allRows(() => listQuery(LIST_COLUMNS));
       K.downloadCsv(`navable-ai-results-${K.today()}.csv`, [
-        ["Result ID", "Detected feature", "Confidence (%)", "Status", "Reviewed", "Model", "Analyzed", "Location", "Uploaded by", "Photo URL"],
+        ["Result ID", "Detected feature", "Confidence (%)", "Status", "Reviewed", "Review note", "Model", "Analyzed", "Location", "Uploaded by", "Photo URL"],
         ...data.map((r) => {
           const image = K.one(r.images);
-          return [r.result_id, r.detected_feature, r.confidence_score, r.detection_status, r.verified ? "Yes" : "No", r.ai_model, r.analyzed_at, K.one(image?.locations)?.location_name, K.personName(K.one(image?.users)), image?.image_url];
+          return [r.result_id, r.detected_feature, r.confidence_score, r.detection_status, r.verified ? "Yes" : "No", r.review_note, r.ai_model, r.analyzed_at, K.one(image?.locations)?.location_name, K.personName(K.one(image?.users)), image?.image_url];
         })
       ]);
     } catch (error) {

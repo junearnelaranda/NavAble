@@ -2763,3 +2763,64 @@ html.admin-ui-ready body.admin-page {
     animation: none;
   }
 }
+
+/* Review criteria: approve checklists, reference lists and the criteria page. */
+.nv-criteria { display: grid; gap: 14px; }
+
+.nv-criteria-group {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--admin-line-strong);
+  border-radius: 12px;
+}
+
+.nv-criteria-group legend {
+  padding: 0 6px;
+  color: var(--admin-text);
+  font-size: 0.875rem;
+  font-weight: 750;
+}
+
+.nv-criteria-group .nv-field.is-check { align-items: start; }
+.nv-criteria-group .nv-field.is-check > label { font-weight: 550; line-height: 1.4; }
+
+.nv-criteria-ref ul,
+.nv-criteria-page ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--admin-text);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  list-style: disc;
+}
+
+.nv-criteria-ref .nv-subhead { margin: 16px 0 6px; }
+
+.nv-criteria-page .nv-criteria-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px 24px;
+}
+
+.nv-criteria-page h3 {
+  margin: 0 0 6px;
+  color: var(--admin-muted);
+  font-size: 0.8125rem;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+@media print {
+  .admin-page #staffSidebar,
+  .admin-page header,
+  .admin-page .admin-skip-link,
+  .admin-page .nv-page-actions { display: none !important; }
+  .admin-page .lg\:pl-72 { padding-left: 0 !important; }
+  .admin-page main { padding-top: 0 !important; }
+  .nv-criteria-page .nv-card { break-inside: avoid; box-shadow: none; border: 1px solid #ccd; }
+}

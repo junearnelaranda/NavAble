@@ -8,6 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
   "use strict";
 
   const K = window.NavAbleKit;
+  const C = window.NavAbleCriteria;
   const { el, icon, badge } = K;
   const db = K.db();
   const main = document.getElementById("main-content");
@@ -33,6 +34,9 @@ document.addEventListener("DOMContentLoaded", () => {
   let filters = {};
   let page = 0;
   const isLatest = K.latestOnly();
+  // Review-criteria gate for each open report form: checks before verifying,
+  // a standard reason before rejecting (review-criteria.js).
+  const gates = new WeakMap();
 
   // ---------- queries ----------
 
@@ -207,7 +211,7 @@ document.addEventListener("DOMContentLoaded", () => {
       beforeAward: async () => {
         const form = statusSelect.form;
         if (!form || statusSelect.value === report.status) return true;
-        if (!(await saveReport(report, location, form, () => {}))) return false;
+        if (!(await saveReport(report, location, form, (message) => K.toast(message, { assertive: true })))) return false;
         // Now saved: a later Save changes mustn't repeat the history entry or notification.
         report.status = form.elements.status.value;
         report.priority_level = form.elements.priority.value;
@@ -228,6 +232,44 @@ document.addEventListener("DOMContentLoaded", () => {
     statusSelect.addEventListener("change", renderPoints);
     renderPoints();
 
+    // Shows the checks when the Status picked would verify the report, or the
+    // reason picker when it would reject it.
+    const criteriaHolder = el("div", { className: "is-full" });
+    let gate = null;
+    const renderCriteria = () => {
+      const next = statusSelect.value;
+      const verifying = POINTS_ELIGIBLE.includes(next) && !POINTS_ELIGIBLE.includes(report.status);
+      const rejecting = next === "Rejected" && report.status !== "Rejected";
+      if (verifying) {
+        const list = C.checklist(C.reportGroups(report.report_type));
+        gate = (dialogForm) => (list.allChecked()
+          ? { note: `All ${list.count()} review criteria met.` }
+          : { error: `Tick every review check before setting the status to ${next}, or reject with a reason.` });
+        criteriaHolder.replaceChildren(
+          el("p", { className: "nv-hint", style: "margin:0 0 8px" }, "Tick each check you can confirm. ", C.pageLink("See all review criteria")),
+          list.node);
+      } else if (rejecting) {
+        gate = (dialogForm) => {
+          const reason = dialogForm.elements.reason?.value;
+          return reason ? { note: `${reason}.`, reject: true } : { error: "Choose a reason for rejecting this report." };
+        };
+        criteriaHolder.replaceChildren(
+          K.field({
+            label: "Reason",
+            name: "reason",
+            type: "select",
+            required: true,
+            options: [["", "Choose a reason"], ...C.reasonOptions("report").map((reason) => [reason.value, reason.hint ? `${reason.value} (${reason.hint.toLowerCase()})` : reason.value])],
+            hint: "Saved in the history, and sent with the notification. Add details in Remarks."
+          }));
+      } else {
+        gate = null;
+        criteriaHolder.replaceChildren();
+      }
+    };
+    statusSelect.addEventListener("change", renderCriteria);
+    renderCriteria();
+
     const content = [
       K.details([
         ["Location", location ? el("span", {}, location.location_name, location.address ? el("span", { className: "nv-cell-sub" }, ` · ${location.address}`) : null) : "Unknown location"],
@@ -246,13 +288,14 @@ document.addEventListener("DOMContentLoaded", () => {
       el("div", { className: "nv-form-grid" },
         statusField,
         K.field({ label: "Priority", name: "priority", type: "select", value: report.priority_level, options: PRIORITIES.map((p) => [p, p]) }),
-        el("div", { className: "is-full" }, K.field({ label: "Remarks", name: "remarks", type: "textarea", rows: 3, maxLength: 500, hint: "Optional. Saved to this report's history with your name and any status change." })),
+        criteriaHolder,
+        el("div", { className: "is-full" }, K.field({ label: "Remarks", name: "remarks", type: "textarea", rows: 3, maxLength: 400, hint: "Optional. Saved to this report's history with your name and any status change." })),
         el("div", { className: "is-full" }, K.field({ label: "Notify the reporter in the NavAble app", name: "notify", type: "checkbox", hint: "Sends a Report Update notification when the status changes." }))),
       el("h3", { className: "nv-subhead", text: "History" }),
       history
     ];
 
-    K.openDialog({
+    const { form: reportForm } = K.openDialog({
       title: `${report.report_type} report`,
       description: `${location?.location_name || "Unknown location"} · submitted ${K.format.relativeTime(report.created_at)}`,
       wide: true,
@@ -260,6 +303,7 @@ document.addEventListener("DOMContentLoaded", () => {
       content,
       onSubmit: (dialogForm, { showError }) => saveReport(report, location, dialogForm, showError)
     });
+    gates.set(reportForm, (dialogForm) => (gate ? gate(dialogForm) : {}));
   }
 
   async function saveReport(report, location, dialogForm, showError) {
@@ -269,6 +313,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const notify = dialogForm.elements.notify.checked;
     const statusChanged = status !== report.status;
     const priorityChanged = priority !== report.priority_level;
+    // The review criteria apply only when the status changes.
+    const review = statusChanged ? (gates.get(dialogForm)?.(dialogForm) || {}) : {};
+    if (review.error) {
+      showError(review.error);
+      return false;
+    }
+    // Saved in the history; only the reason and the admin's own words go to the reporter.
+    const historyRemarks = [review.note, remarks].filter(Boolean).join(" ") || null;
+    const notifyRemarks = (review.reject ? historyRemarks : remarks) || null;
 
     if (!statusChanged && !priorityChanged && !remarks) {
       // Saving a verified report again publishes any photos not shown yet.
@@ -308,7 +361,7 @@ document.addEventListener("DOMContentLoaded", () => {
         report_id: report.report_id,
         verified_by: window.NavAbleStaff.user_id,
         verification_status: DECISION_FOR_STATUS[status],
-        remarks
+        remarks: historyRemarks
       });
       if (error) {
         console.error("NavAble: verification history insert failed.", error);
@@ -320,7 +373,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const { error } = await db.from("notifications").insert({
         user_id: report.user_id,
         title: "Your report was updated",
-        message: `Your ${report.report_type} report for ${location?.location_name || "a location"} is now ${status}.${remarks ? ` Note from the NavAble team: ${remarks}` : ""}`.slice(0, 500),
+        message: `Your ${report.report_type} report for ${location?.location_name || "a location"} is now ${status}.${notifyRemarks ? ` Note from the NavAble team: ${notifyRemarks}` : ""}`.slice(0, 500),
         notification_type: "Report Update"
       });
       if (error) {
